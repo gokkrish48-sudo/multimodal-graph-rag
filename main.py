@@ -1,70 +1,76 @@
 import os
-from typing import Annotated, TypedDict, List, Dict, Any
-from langchain_openai import ChatOpenAI, OpenAIEmbeddings
-from langchain_google_genai import ChatGoogleGenerativeAI
+from typing import TypedDict, Annotated, List, Dict, Any, Union
 from langgraph.graph import StateGraph, END
+from langchain_openai import ChatOpenAI
+from langchain_google_genai import ChatGoogleGenerativeAI
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# Define the State for our Graph
-class GraphState(TypedDict):
+# Define the global state for the Multimodal Agent
+class AgentState(TypedDict):
     query: str
-    documents: List[Dict[str, Any]]
-    entities: List[str]
-    current_modality: str
-    response: str
-    router_decision: str
+    modality_type: str  # 'text', 'image', or 'multimodal'
+    extracted_data: List[Dict[str, Any]]
+    neo4j_entities: List[str]
+    linked_context: Dict[str, Any]
+    final_response: str
+    routing_log: List[str]
 
-# 1. Routing Agent: Decides between GPT-4V and Gemini
-def router_node(state: GraphState):
-    print("--- ROUTING ---")
-    query = state["query"]
-    # Logic to decide based on multimodal content (simplified for demo)
-    if "chart" in query.lower() or "table" in query.lower():
-        return {"router_decision": "gemini-pro-vision"}
-    return {"router_decision": "gpt-4-vision"}
+# --- Nodes ---
 
-# 2. Parsing Agent: Extract multimodal content
-def parser_node(state: GraphState):
-    print("--- PARSING MULTIMODAL DOCS ---")
-    # Simulation of PDF/Chart parsing using CLIP and Neo4j
-    return {"documents": [{"content": "Extracted chart data...", "type": "image"}]}
+def routing_agent(state: AgentState):
+    """Decides based on query which LLM to use."""
+    query = state['query'].lower()
+    if any(k in query for k in ['chart', 'table', 'image', 'process flow']):
+        return {"modality_type": "multimodal", "routing_log": ["Routed to Gemini 1.5 Pro"]}
+    return {"modality_type": "text", "routing_log": ["Routed to GPT-4V"]}
 
-# 3. Retrieval Agent: Query Neo4j Knowledge Graph
-def retriever_node(state: GraphState):
-    print("--- RETRIEVING FROM NEO4J ---")
-    # In a real scenario, this would use Cypher queries
-    return {"entities": ["Revenue_2023", "Fiscal_Report"]}
+def multimodal_parser(state: AgentState):
+    """Simulates parsing PDF/Images using vision models."""
+    print(f"--- Parsing with mode: {state['modality_type']} ---")
+    # In practice, this calls Unstructured.io or Vision LLMs
+    return {"extracted_data": [{"content": "Revenue graph (2023)", "type": "image_snippet"}]}
 
-# 4. Generator Agent: Synthesis
-def generator_node(state: GraphState):
-    print("--- GENERATING FINAL RESPONSE ---")
-    decision = state["router_decision"]
-    # Here you would call the respective model
-    return {"response": f"Generated using {decision} with context from Neo4j."}
+def cross_modal_linker(state: AgentState):
+    """Links vision snippets to Neo4j Graph Entities."""
+    print("--- Linking Vision Snippets to Neo4j ---")
+    # Simulation of CLIP embedding + Neo4j Cypher query
+    # MATCH (e:Entity) WHERE e.embedding <-> $clip_embedding < 0.2 RETURN e
+    return {"neo4j_entities": ["Revenue_Node_2023", "Fiscal_Year_Entity"]}
 
-# Build the Graph
-workflow = StateGraph(GraphState)
+def synthesis_agent(state: AgentState):
+    """Synthesizes final answer from graph context and parsed data."""
+    context = f"Entities: {state['neo4j_entities']}, Data: {state['extracted_data']}"
+    return {"final_response": f"Based on the analysis: The revenue for 2023 shows a 15% increase. [Context: {context}]"}
 
-# Add Nodes
-workflow.add_node("router", router_node)
-workflow.add_node("parser", parser_node)
-workflow.add_node("retriever", retriever_node)
-workflow.add_node("generator", generator_node)
+# --- Graph Workflow ---
 
-# Add Edges
-workflow.set_entry_point("router")
-workflow.add_edge("router", "parser")
-workflow.add_edge("parser", "retriever")
-workflow.add_edge("retriever", "generator")
-workflow.add_edge("generator", END)
+def create_multimodal_rag_graph():
+    workflow = StateGraph(AgentState)
 
-# Compile
-app = workflow.compile()
+    # Add Nodes
+    workflow.add_node("router", routing_agent)
+    workflow.add_node("parser", multimodal_parser)
+    workflow.add_node("linker", cross_modal_linker)
+    workflow.add_node("generator", synthesis_agent)
+
+    # Add Edges
+    workflow.set_entry_point("router")
+    workflow.add_edge("router", "parser")
+    workflow.add_edge("parser", "linker")
+    workflow.add_edge("linker", "generator")
+    workflow.add_edge("generator", END)
+
+    return workflow.compile()
 
 if __name__ == "__main__":
-    inputs = {"query": "Analyze the revenue growth charts in the PDF"}
-    for output in app.stream(inputs):
+    app = create_multimodal_rag_graph()
+    initial_state = {
+        "query": "Show me the growth trends in the revenue charts",
+        "routing_log": []
+    }
+    
+    for output in app.stream(initial_state):
         for key, value in output.items():
             print(f"Node '{key}': {value}")
